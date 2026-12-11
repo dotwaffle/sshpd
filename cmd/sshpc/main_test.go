@@ -165,3 +165,50 @@ func TestProxyStreamWaitsForACKAndCancelsBlockedInput(t *testing.T) {
 		t.Fatal("proxy goroutines did not stop")
 	}
 }
+
+func TestProxyExitsCleanlyOnBackendNormalClosure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"ssh"}})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.CloseNow()
+		write := func(packet protocol.Packet) error {
+			data, encodeErr := protocol.Encode(packet)
+			if encodeErr != nil {
+				return encodeErr
+			}
+			return ws.Write(ctx, websocket.MessageBinary, data)
+		}
+		if err := write(protocol.Packet{Tag: protocol.ConnectSuccess, Bytes: []byte("clean-eof-sid")}); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := write(protocol.Packet{Tag: protocol.Data, Bytes: []byte("logout\r\n")}); err != nil {
+			t.Error(err)
+			return
+		}
+		if _, _, err := ws.Read(ctx); err != nil {
+			t.Error(err)
+			return
+		}
+		_ = ws.Close(websocket.StatusNormalClosure, "backend EOF")
+	}))
+	t.Cleanup(h.Close)
+	conn, err := client.Open(ctx, client.Config{URL: h.URL, Destination: relay.Endpoint{Host: "home"}, AllowInsecure: true, Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, writer := io.Pipe()
+	t.Cleanup(func() { writer.Close() })
+	var out writeBuffer
+	if err := stream(ctx, conn, input, &out); err != nil {
+		t.Fatalf("expected nil exit on backend normal closure, got %v", err)
+	}
+	if out.String() != "logout\r\n" {
+		t.Fatalf("output=%q, want %q", out.String(), "logout\r\n")
+	}
+}

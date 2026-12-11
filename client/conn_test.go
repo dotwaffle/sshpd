@@ -332,3 +332,68 @@ func TestPingTimeoutTriggersReconnect(t *testing.T) {
 		t.Fatalf("resumes=%d, want 1", resumes.Load())
 	}
 }
+
+func TestNormalClosureDeliversFinalOutputAndReturnsEOF(t *testing.T) {
+	var resumes atomic.Int32
+	cfg := nativeServer(t, scriptedPeer(t, func(ctx context.Context, ws *websocket.Conn, r *http.Request) error {
+		if r.URL.Path == "/v4/reconnect" {
+			resumes.Add(1)
+			return errors.New("unexpected reconnect after normal close")
+		}
+		if err := peerWrite(ctx, ws, protocol.Packet{Tag: protocol.ConnectSuccess, Bytes: []byte("eof-sid")}); err != nil {
+			return err
+		}
+		if err := peerWrite(ctx, ws, protocol.Packet{Tag: protocol.Data, Bytes: []byte("bye")}); err != nil {
+			return err
+		}
+		p, err := peerRead(ctx, ws)
+		if err != nil || p.Tag != protocol.ACK || p.Position != 3 {
+			return fmt.Errorf("expected ACK(3): %+v: %w", p, err)
+		}
+		return ws.Close(websocket.StatusNormalClosure, "backend EOF")
+	}))
+	c := openNative(t, cfg)
+	<-c.done
+	buf := make([]byte, 3)
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "bye" {
+		t.Fatalf("final output %q: %v", buf, err)
+	}
+	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected io.EOF, got %v", err)
+	}
+	if _, err := c.Write([]byte("x")); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("expected io.ErrClosedPipe on Write after EOF, got %v", err)
+	}
+	if resumes.Load() != 0 {
+		t.Fatalf("normal closure triggered %d reconnect attempts", resumes.Load())
+	}
+}
+
+func TestGoingAwayClosureStillReconnects(t *testing.T) {
+	var resumes atomic.Int32
+	cfg := nativeServer(t, scriptedPeer(t, func(ctx context.Context, ws *websocket.Conn, r *http.Request) error {
+		if r.URL.Path == "/v4/connect" {
+			if err := peerWrite(ctx, ws, protocol.Packet{Tag: protocol.ConnectSuccess, Bytes: []byte("reload-sid")}); err != nil {
+				return err
+			}
+			return ws.Close(websocket.StatusGoingAway, "proxy reload")
+		}
+		resumes.Add(1)
+		if err := peerWrite(ctx, ws, protocol.Packet{Tag: protocol.ReconnectSuccess, Position: 0}); err != nil {
+			return err
+		}
+		if err := peerWrite(ctx, ws, protocol.Packet{Tag: protocol.Data, Bytes: []byte("after reload")}); err != nil {
+			return err
+		}
+		waitPeerClose(ctx, ws)
+		return nil
+	}))
+	c := openNative(t, cfg)
+	buf := make([]byte, len("after reload"))
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "after reload" {
+		t.Fatalf("reload output %q: %v", buf, err)
+	}
+	if resumes.Load() != 1 {
+		t.Fatalf("resumes=%d, want 1", resumes.Load())
+	}
+}

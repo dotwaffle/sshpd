@@ -237,6 +237,9 @@ func (c *Conn) Write(p []byte) (int, error) {
 		c.mu.Lock()
 		if c.err != nil {
 			err := c.err
+			if errors.Is(err, io.EOF) {
+				err = io.ErrClosedPipe
+			}
 			c.mu.Unlock()
 			return written, err
 		}
@@ -272,6 +275,9 @@ func (c *Conn) Flush(ctx context.Context) error {
 		}
 		if c.err != nil {
 			err := c.err
+			if errors.Is(err, io.EOF) {
+				err = io.ErrClosedPipe
+			}
 			c.mu.Unlock()
 			return err
 		}
@@ -322,11 +328,13 @@ func (c *Conn) loop(ctx context.Context, ws *websocket.Conn) {
 }
 
 func permanent(err error) bool {
-	return errors.Is(err, ErrGone) || errors.Is(err, ErrDenied) || errors.Is(err, ErrProtocol)
+	return errors.Is(err, io.EOF) || errors.Is(err, ErrGone) || errors.Is(err, ErrDenied) || errors.Is(err, ErrProtocol)
 }
 
 func transportError(err error) error {
 	switch websocket.CloseStatus(err) {
+	case websocket.StatusNormalClosure:
+		return io.EOF
 	case websocket.StatusPolicyViolation, websocket.StatusProtocolError, websocket.StatusMessageTooBig:
 		return ErrProtocol
 	default:
@@ -501,6 +509,9 @@ func (c *Conn) acceptData(ctx context.Context, data []byte) error {
 		c.mu.Lock()
 		if c.err != nil {
 			err := c.err
+			if errors.Is(err, io.EOF) {
+				err = io.ErrClosedPipe
+			}
 			c.mu.Unlock()
 			return err
 		}
