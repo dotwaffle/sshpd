@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/dotwaffle/sshpd/client"
+	"github.com/dotwaffle/sshpd/internal/peercred"
 	"github.com/dotwaffle/sshpd/internal/store"
 	"github.com/dotwaffle/sshpd/relay"
 )
@@ -322,7 +323,7 @@ func TestPrivateAdminSocketOwnershipAndLifecycle(t *testing.T) {
 		duplicate.Close()
 		t.Fatal("existing socket replaced")
 	}
-	if peerAllowed(nil) {
+	if peercred.Allowed(nil) {
 		t.Fatal("non-Unix peer accepted")
 	}
 }

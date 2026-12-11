@@ -1,4 +1,5 @@
-package agent
+// Package peercred checks local file ownership and Unix socket peer UIDs.
+package peercred
 
 import (
 	"net"
@@ -8,13 +9,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func owned(info os.FileInfo) bool {
+// Owned reports whether info is owned by the current process UID.
+func Owned(info os.FileInfo) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	uid := os.Getuid()
 	return ok && uid >= 0 && uint64(stat.Uid) == uint64(uid)
 }
 
-func peerAllowed(conn net.Conn) bool {
+// Allowed reports whether conn is a Unix socket connected by the same UID.
+func Allowed(conn net.Conn) bool {
 	uds, ok := conn.(*net.UnixConn)
 	if !ok {
 		return false

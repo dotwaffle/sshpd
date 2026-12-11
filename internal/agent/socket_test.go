@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/dotwaffle/sshpd/internal/peercred"
 )
 
 func fixtureSocket(t *testing.T) string {
@@ -32,7 +34,7 @@ func TestPrivateSocketRPCAndStableInstallation(t *testing.T) {
 		previous = id
 		for _, name := range []string{socket, filepath.Join(filepath.Dir(socket), "client-id"), filepath.Join(filepath.Dir(socket), "agent.lock")} {
 			info, statErr := os.Lstat(name)
-			if statErr != nil || info.Mode().Perm() != 0o600 || !owned(info) {
+			if statErr != nil || info.Mode().Perm() != 0o600 || !peercred.Owned(info) {
 				t.Fatal("private file mode", statErr)
 			}
 		}

@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/dotwaffle/sshpd/internal/peercred"
 )
 
 // AdminRequest selects one local account operation.
@@ -154,7 +156,7 @@ func privateDir(path string) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || info.Mode().Perm() != 0o700 || !owned(info) {
+	if !info.IsDir() || info.Mode().Perm() != 0o700 || !peercred.Owned(info) {
 		return errors.New("state directory must be owned by the server UID with mode 0700")
 	}
 	return nil
@@ -169,7 +171,7 @@ func (l privateListener) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		if peerAllowed(conn) {
+		if peercred.Allowed(conn) {
 			return conn, nil
 		}
 		_ = conn.Close()

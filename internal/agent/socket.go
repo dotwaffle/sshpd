@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/dotwaffle/sshpd/internal/nativeapi"
+	"github.com/dotwaffle/sshpd/internal/peercred"
 )
 
 // ErrUnavailable means no usable private agent is listening.
@@ -44,7 +45,7 @@ func PrivateDir(socket string) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || !owned(info) || info.Mode().Perm() != 0o700 {
+	if !info.IsDir() || !peercred.Owned(info) || info.Mode().Perm() != 0o700 {
 		return errors.New("agent directory must be owned by this user with mode 0o700")
 	}
 	return nil
@@ -57,7 +58,7 @@ func privateFile(path string) (*os.File, error) {
 	}
 	f := os.NewFile(uintptr(fd), path)
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || !owned(info) || info.Mode().Perm() != 0o600 {
+	if err != nil || !info.Mode().IsRegular() || !peercred.Owned(info) || info.Mode().Perm() != 0o600 {
 		_ = f.Close()
 		return nil, errors.New("invalid private agent file")
 	}
@@ -103,7 +104,7 @@ func (l *privateListener) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		if peerAllowed(conn) {
+		if peercred.Allowed(conn) {
 			return conn, nil
 		}
 		_ = conn.Close()
@@ -136,7 +137,7 @@ func listen(ctx context.Context, socket string) (*privateListener, string, error
 	}
 	info, err := os.Lstat(socket)
 	if err == nil {
-		if info.Mode()&os.ModeSocket == 0 || !owned(info) || info.Mode().Perm() != 0o600 {
+		if info.Mode()&os.ModeSocket == 0 || !peercred.Owned(info) || info.Mode().Perm() != 0o600 {
 			return nil, "", errors.New("invalid existing agent socket")
 		}
 		dialer := net.Dialer{Timeout: time.Second}
@@ -213,11 +214,11 @@ func serve(ctx context.Context, l net.Listener, s *Service) error {
 // Call authenticates the agent peer and exchanges a local message.
 func Call(ctx context.Context, socket, path string, input Request, out any) (int, error) {
 	info, err := os.Lstat(filepath.Dir(socket))
-	if err != nil || !info.IsDir() || !owned(info) || info.Mode().Perm() != 0o700 {
+	if err != nil || !info.IsDir() || !peercred.Owned(info) || info.Mode().Perm() != 0o700 {
 		return 0, ErrUnavailable
 	}
 	info, err = os.Lstat(socket)
-	if err != nil || info.Mode()&os.ModeSocket == 0 || !owned(info) || info.Mode().Perm() != 0o600 {
+	if err != nil || info.Mode()&os.ModeSocket == 0 || !peercred.Owned(info) || info.Mode().Perm() != 0o600 {
 		return 0, ErrUnavailable
 	}
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -226,7 +227,7 @@ func Call(ctx context.Context, socket, path string, input Request, out any) (int
 		if dialErr != nil {
 			return nil, ErrUnavailable
 		}
-		if !peerAllowed(conn) {
+		if !peercred.Allowed(conn) {
 			_ = conn.Close()
 			return nil, ErrUnavailable
 		}
