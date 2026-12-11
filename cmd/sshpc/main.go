@@ -67,7 +67,11 @@ func run(ctx context.Context, args []string, input io.ReadCloser, out io.WriteCl
 	if server != nil {
 		serverValue = *server
 	}
-	origin, err := serverOrigin(serverValue, server != nil, configPath, errOut)
+	noticeOut := errOut
+	if selected == "proxy" {
+		noticeOut = io.Discard
+	}
+	origin, err := serverOrigin(serverValue, server != nil, configPath, noticeOut)
 	if err != nil {
 		return err
 	}

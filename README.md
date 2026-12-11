@@ -276,7 +276,8 @@ Files must contain one JSON object, with no unknown fields, and must not exceed 
 
 For `login` and `proxy`, `--server` overrides configuration.
 Alternatively, `--config PATH` selects one file instead of the user and system files.
-Each use of a configured default prints the server and configuration path to stderr.
+`sshpc login` prints the configured server and configuration path to stderr.
+`sshpc proxy` uses the configured server without writing a notice to stderr.
 Configuration stores no credentials.
 
 Use the helper as an OpenSSH ProxyCommand:

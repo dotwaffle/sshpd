@@ -83,7 +83,7 @@ func TestAllCommandsIgnoreDefaultAndReportFailures(t *testing.T) {
 func TestProxyDefaultNoticeDoesNotWriteStdout(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	writeConfig(t, path, `{"server":"https://configured.example"}`)
-	socket := commandAgent(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	proxySocket := commandAgent(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/ticket" {
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
@@ -95,8 +95,31 @@ func TestProxyDefaultNoticeDoesNotWriteStdout(t *testing.T) {
 	}))
 	var out writeBuffer
 	var stderr bytes.Buffer
-	err := run(t.Context(), []string{"proxy", "--config", path, "--host", "home", "--agent-socket", socket}, io.NopCloser(strings.NewReader("")), &out, &stderr)
-	if err == nil || out.Len() != 0 || !strings.Contains(stderr.String(), "Using server https://configured.example") {
-		t.Fatal("proxy notice missing or contaminated stdout", err)
+	err := run(t.Context(), []string{"proxy", "--config", path, "--host", "home", "--agent-socket", proxySocket}, io.NopCloser(strings.NewReader("")), &out, &stderr)
+	if err == nil || out.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("proxy wrote output or succeeded: err=%v stdout=%q stderr=%q", err, out.String(), stderr.String())
+	}
+
+	loginSocket := commandAgent(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/status":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{}`)
+		case "/login/start":
+			data, _ := io.ReadAll(r.Body)
+			if !bytes.Contains(data, []byte(`"server":"https://configured.example"`)) {
+				t.Error("login request did not use default server")
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	out.Reset()
+	stderr.Reset()
+	err = run(t.Context(), []string{"login", "--config", path, "--agent-socket", loginSocket}, io.NopCloser(strings.NewReader("")), &out, &stderr)
+	if err == nil || out.Len() != 0 || !strings.Contains(stderr.String(), "Using server https://configured.example from "+path) {
+		t.Fatalf("login notice missing or unexpected output: err=%v stdout=%q stderr=%q", err, out.String(), stderr.String())
 	}
 }
