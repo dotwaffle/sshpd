@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,6 +50,9 @@ func TestAdminCommandUsesPrivateSocket(t *testing.T) {
 	var listed daemon.AdminResponse
 	if err = json.Unmarshal(out.Bytes(), &listed); err != nil || len(listed.Users) != 1 || listed.Users[0].Name != "alice" {
 		t.Fatal("CLI did not list created user")
+	}
+	if err = run(t.Context(), []string{"admin", "--socket", cfg.AdminSocket(), "user", "add", "alice"}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "user already exists") {
+		t.Fatalf("duplicate user CLI error = %v, want user already exists", err)
 	}
 }
 

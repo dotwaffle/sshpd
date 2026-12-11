@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -14,6 +15,13 @@ import (
 	"time"
 
 	"github.com/dotwaffle/sshpd/internal/peercred"
+	"github.com/dotwaffle/sshpd/internal/store"
+)
+
+var (
+	errInvalidKeyID      = errors.New("invalid passkey ID")
+	errInvalidBackupName = errors.New("invalid backup name")
+	errInvalidAction     = errors.New("unknown administration action")
 )
 
 // AdminRequest selects one local account operation.
@@ -54,17 +62,57 @@ func (a *App) admin(w http.ResponseWriter, r *http.Request) {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&input); err != nil {
-		http.Error(w, "invalid administration request", http.StatusBadRequest)
+		w.WriteHeader(http.StatusBadRequest)
+		if encodeErr := json.NewEncoder(w).Encode(AdminResponse{Error: "invalid administration request"}); encodeErr != nil {
+			a.logger.ErrorContext(r.Context(), "administration response failed")
+		}
+		return
+	}
+	var extra any
+	if err := d.Decode(&extra); !errors.Is(err, io.EOF) {
+		w.WriteHeader(http.StatusBadRequest)
+		if encodeErr := json.NewEncoder(w).Encode(AdminResponse{Error: "invalid administration request"}); encodeErr != nil {
+			a.logger.ErrorContext(r.Context(), "administration response failed")
+		}
 		return
 	}
 	out, err := a.adminAction(r, input)
 	if err != nil {
-		a.logger.ErrorContext(r.Context(), "administration failed")
+		reason := adminErrorMessage(input.Action, err)
+		a.logger.ErrorContext(r.Context(), "administration failed", slog.String("action", input.Action), slog.String("reason", reason))
 		w.WriteHeader(http.StatusBadRequest)
-		out = AdminResponse{Error: "administration failed"}
+		out = AdminResponse{Error: reason}
 	}
 	if encodeErr := json.NewEncoder(w).Encode(out); encodeErr != nil {
 		a.logger.ErrorContext(r.Context(), "administration response failed")
+	}
+}
+
+func adminErrorMessage(action string, err error) string {
+	switch {
+	case errors.Is(err, os.ErrExist):
+		return "backup already exists"
+	case errors.Is(err, store.ErrExists):
+		return "user already exists"
+	case errors.Is(err, store.ErrInvalidUserName):
+		return "invalid user name"
+	case errors.Is(err, errInvalidKeyID):
+		return "invalid passkey ID"
+	case errors.Is(err, errInvalidBackupName):
+		return "invalid backup name"
+	case errors.Is(err, errInvalidAction):
+		return "unknown administration action"
+	case errors.Is(err, store.ErrDenied):
+		switch action {
+		case "key-remove":
+			return "user or passkey not found"
+		case "user-invite":
+			return "user not found or disabled"
+		default:
+			return "user not found"
+		}
+	default:
+		return "administration failed"
 	}
 }
 
@@ -73,11 +121,11 @@ func (a *App) adminAction(r *http.Request, input AdminRequest) (AdminResponse, e
 	out := AdminResponse{OK: true}
 	if input.Action == "backup" {
 		if input.Name == "" || input.Name == "." || input.Name == ".." || len(input.Name) > 80 {
-			return out, errors.New("invalid backup name")
+			return out, errInvalidBackupName
 		}
 		for _, c := range input.Name {
 			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' && c != '.' {
-				return out, errors.New("invalid backup name")
+				return out, errInvalidBackupName
 			}
 		}
 		dir := filepath.Join(a.cfg.StateDir, "backups")
@@ -107,7 +155,7 @@ func (a *App) adminAction(r *http.Request, input AdminRequest) (AdminResponse, e
 		return out, nil
 	}
 	if input.Action != "user-add" && input.Action != "user-invite" && input.Action != "user-recover" && input.Action != "user-disable" && input.Action != "user-delete" && input.Action != "key-remove" {
-		return out, errors.New("unknown administration action")
+		return out, errInvalidAction
 	}
 	u, err := a.store.UserByName(ctx, input.Name)
 	if input.Action == "user-add" {
@@ -119,8 +167,8 @@ func (a *App) adminAction(r *http.Request, input AdminRequest) (AdminResponse, e
 	switch input.Action {
 	case "key-remove":
 		keyID, decodeErr := base64.RawURLEncoding.DecodeString(input.KeyID)
-		if decodeErr != nil {
-			return out, decodeErr
+		if decodeErr != nil || len(keyID) == 0 {
+			return out, errInvalidKeyID
 		}
 		ids, removeErr := a.store.RemoveCredential(ctx, u.ID, keyID)
 		if removeErr != nil {

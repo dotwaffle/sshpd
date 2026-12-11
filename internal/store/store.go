@@ -33,6 +33,12 @@ var migrations embed.FS
 // ErrDenied includes missing, expired, revoked, and stale admission records.
 var ErrDenied = errors.New("admission record unavailable")
 
+// ErrExists reports an account name that already exists.
+var ErrExists = errors.New("account already exists")
+
+// ErrInvalidUserName reports an account name outside the allowed character set or length.
+var ErrInvalidUserName = errors.New("invalid user name")
+
 // User is an owned snapshot. Generation fences recovery and account changes.
 type User struct {
 	ID, Name    string
@@ -217,15 +223,18 @@ func userSnapshot(ctx context.Context, q *queries.Queries, row queries.User) (Us
 // CreateUser creates an enabled account without passkeys.
 func (s *Store) CreateUser(ctx context.Context, name string) (User, error) {
 	if len(name) < 1 || len(name) > 64 {
-		return User{}, errors.New("invalid user name")
+		return User{}, ErrInvalidUserName
 	}
 	for _, c := range name {
 		if !unicode.IsLetter(c) && !unicode.IsDigit(c) && c != '.' && c != '-' && c != '_' && c != '@' {
-			return User{}, errors.New("invalid user name")
+			return User{}, ErrInvalidUserName
 		}
 	}
 	row, err := s.q.CreateUser(ctx, queries.CreateUserParams{ID: rand.Text(), Name: name})
 	if err != nil {
+		if sqliteErr, ok := errors.AsType[*sqlite.Error](err); ok && sqliteErr.Code()&0xff == 19 {
+			return User{}, ErrExists
+		}
 		return User{}, err
 	}
 	return userSnapshot(ctx, s.q, row)

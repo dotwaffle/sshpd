@@ -142,6 +142,10 @@ func admin(ctx context.Context, socket string, input daemon.AdminRequest, out io
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
+		var problem daemon.AdminResponse
+		if json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&problem) == nil && problem.Error != "" {
+			return fmt.Errorf("administration failed: %s", problem.Error)
+		}
 		return errors.New("administration failed")
 	}
 	_, err = io.Copy(out, io.LimitReader(response.Body, 1<<20))

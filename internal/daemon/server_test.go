@@ -388,3 +388,43 @@ func TestAdminEnrollmentReplacementAndRecovery(t *testing.T) {
 		t.Fatal("recovery did not reset account")
 	}
 }
+
+func TestAdminRejectsTrailingJSONAndReportsSafeErrors(t *testing.T) {
+	h := testApp(t)
+	w := httptest.NewRecorder()
+	h.app.AdminHandler().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewBufferString(`{"action":"users"}{}`)))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("trailing admin JSON accepted: %d", w.Code)
+	}
+	adminFixture(t, h.app, AdminRequest{Action: "user-add", Name: "alice"})
+	adminFixture(t, h.app, AdminRequest{Action: "backup", Name: "snap"})
+	for _, tc := range []struct {
+		name  string
+		input AdminRequest
+		want  string
+	}{
+		{"duplicate_user", AdminRequest{Action: "user-add", Name: "alice"}, "user already exists"},
+		{"missing_user", AdminRequest{Action: "user-disable", Name: "nobody"}, "user not found"},
+		{"invalid_key", AdminRequest{Action: "key-remove", Name: "alice", KeyID: "***"}, "invalid passkey ID"},
+		{"duplicate_backup", AdminRequest{Action: "backup", Name: "snap"}, "backup already exists"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(tc.input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			h.app.AdminHandler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(data)))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status=%d, want 400", rec.Code)
+			}
+			var resp AdminResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if resp.Error != tc.want {
+				t.Fatalf("error=%q, want %q", resp.Error, tc.want)
+			}
+		})
+	}
+}
