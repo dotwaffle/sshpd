@@ -471,3 +471,31 @@ func TestAuditShutdownCountsUndeliveredEvents(t *testing.T) {
 		t.Fatalf("unreported audit loss: %+v", h.s.Stats())
 	}
 }
+
+func TestPipelinedACKShrinksReplayCapacity(t *testing.T) {
+	h := newHarness(t, nil)
+	ws, _, peer := h.connect(t, nil)
+	const total = 64 << 10
+	written := make(chan error, 1)
+	go func() {
+		_, err := peer.Write(make([]byte, total))
+		written <- err
+	}()
+	var received uint64
+	for received < total {
+		p := readCommand(t, ws)
+		if p.Tag != protocol.Data {
+			t.Fatalf("unexpected packet: %+v", p)
+		}
+		received += uint64(len(p.Bytes))
+	}
+	if err := <-written; err != nil {
+		t.Fatal(err)
+	}
+	if h.s.Stats().ReplayCapacity < total {
+		t.Fatalf("expected replay capacity >= %d, got %d", total, h.s.Stats().ReplayCapacity)
+	}
+	// ACK all but 512 bytes; buffer must shrink without hitting zero.
+	sendCommand(t, ws, protocol.Packet{Tag: protocol.ACK, Position: total - 512})
+	await(t, func() bool { return h.s.Stats().ReplayCapacity > 0 && h.s.Stats().ReplayCapacity <= 4096 })
+}
