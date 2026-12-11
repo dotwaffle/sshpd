@@ -37,7 +37,9 @@ func fixtureRemote(t *testing.T) *remoteFixture {
 				return
 			}
 			f.proofHash = input.PollHash
-			_ = json.NewEncoder(w).Encode(nativeapi.Approval{ClientID: f.id, Code: f.code, URL: f.server.URL + "/approve#" + f.code, Expires: time.Now().Add(time.Minute)})
+			if err := json.NewEncoder(w).Encode(nativeapi.Approval{ClientID: f.id, Code: f.code, URL: f.server.URL + "/approve#" + f.code, Expires: time.Now().Add(time.Minute)}); err != nil {
+				t.Error(err)
+			}
 		case "/native/login/poll":
 			var input nativeapi.Poll
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Code != f.code || nativeapi.Hash(input.Proof) != f.proofHash {
@@ -49,7 +51,9 @@ func fixtureRemote(t *testing.T) *remoteFixture {
 				close(f.entered)
 				<-f.release
 			}
-			_ = json.NewEncoder(w).Encode(nativeapi.Grant{ClientID: f.id, Secret: f.secret, Expires: time.Now().Add(time.Hour)})
+			if err := json.NewEncoder(w).Encode(nativeapi.Grant{ClientID: f.id, Secret: f.secret, Expires: time.Now().Add(time.Hour)}); err != nil {
+				t.Error(err)
+			}
 		case "/native/ticket":
 			if r.Header.Get("Authorization") != "Bearer "+f.secret {
 				t.Error("ticket missing private bearer")
@@ -58,7 +62,9 @@ func fixtureRemote(t *testing.T) *remoteFixture {
 				http.Error(w, "opaque failure", int(status))
 				return
 			}
-			_ = json.NewEncoder(w).Encode(nativeapi.Ticket{Secret: rand.Text() + rand.Text(), Expires: time.Now().Add(30 * time.Second)})
+			if err := json.NewEncoder(w).Encode(nativeapi.Ticket{Secret: rand.Text() + rand.Text(), Expires: time.Now().Add(30 * time.Second)}); err != nil {
+				t.Error(err)
+			}
 		case "/native/logout":
 			if r.Header.Get("Authorization") != "Bearer "+f.secret {
 				t.Error("logout missing private bearer")
