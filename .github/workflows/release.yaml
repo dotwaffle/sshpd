@@ -46,6 +46,7 @@ jobs:
           bash scripts/release-state.sh
       - uses: jdx/mise-action@v5
         with:
+          cache: false
           install_args: go ko
       - name: Build compressed binaries and checksums
         run: |

@@ -305,12 +305,12 @@ go build -buildvcs=false -o /tmp/build/sshpd/bin/sshpd ./cmd/sshpd
 go build -buildvcs=false -o /tmp/build/sshpd/bin/sshpc ./cmd/sshpc
 ```
 
-`mise run check` runs race tests, release-guard tests (`test:release`), `actionlint`, `rumdl`, `go vet`, `golangci-lint`, `govulncheck`, and a `CGO_ENABLED=0` build.
+`mise run check` runs race tests, release-guard tests (`test:release`), `jactionlint`, `rumdl`, `go vet`, `golangci-lint`, `govulncheck`, and a `CGO_ENABLED=0` build.
 `mise run generate` regenerates `sqlc` code from embedded migrations and queries.
 The SQLite driver requires no cgo.
 To update pinned tools, run `mise lock --bump`, review the lockfile diff, and run `mise run check` before committing.
 
-GitHub Actions runs full checks on branch pushes and pull requests, runs race tests on Linux arm64 and macOS arm64, and cross-builds release archives without publishing them.
+GitHub Actions runs full checks on pushes to `main` and pull requests, runs race tests on Linux arm64 and macOS arm64, and cross-builds release archives without publishing them.
 FreeBSD amd64 release archives are cross-built without a FreeBSD GitHub Actions runner.
 Pushing an existing `vMAJOR.MINOR.PATCH` tag (with optional prerelease suffix such as `v0.1.0-alpha.1`) triggers publication after all checks pass.
 The workflow does not create tags or update a `latest` image tag.
