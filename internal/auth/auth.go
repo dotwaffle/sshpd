@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -30,6 +32,7 @@ const (
 // Config defines the public WebAuthn origin and bounded authentication lifetime.
 type Config struct {
 	Origin, RPID           string
+	TerminalOrigins        []string
 	AllowNoUV              bool
 	LoginTTL, CeremonyTTL  time.Duration
 	Logger                 *slog.Logger
@@ -76,6 +79,7 @@ type ceremony struct {
 	registration   bool
 	expires        time.Time
 	nativeCode     string
+	seq            uint64
 }
 
 // Service owns transient, single-use ceremonies and persistent browser grants.
@@ -84,6 +88,7 @@ type Service struct {
 	cfg        Config
 	store      *store.Store
 	wa         *webauthn.WebAuthn
+	seq        uint64
 	ceremonies map[string]ceremony
 	approvals  map[string]approval
 	tickets    map[string]ticket
@@ -116,6 +121,7 @@ func New(cfg Config, db *store.Store) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("configure passkeys: %w", err)
 	}
+	cfg.TerminalOrigins = slices.Clone(cfg.TerminalOrigins)
 	return &Service{cfg: cfg, store: db, wa: wa, ceremonies: make(map[string]ceremony), approvals: make(map[string]approval), tickets: make(map[string]ticket)}, nil
 }
 
@@ -165,6 +171,10 @@ func (s *Service) begin(w http.ResponseWriter, r *http.Request, registration boo
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
 		return err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return store.ErrDenied
 	}
 	native := r.URL.Path == "/auth/native/begin"
 	if native {
@@ -228,16 +238,30 @@ func (s *Service) remember(c ceremony) (string, error) {
 	defer s.mu.Unlock()
 	now := time.Now()
 	owned := 0
+	var oldestOwnedID, oldestAnyID string
+	var oldestOwnedSeq, oldestAnySeq uint64
 	for id, pending := range s.ceremonies {
 		if !now.Before(pending.expires) {
 			delete(s.ceremonies, id)
-		} else if pending.user.ID == c.user.ID {
+			continue
+		}
+		if oldestAnyID == "" || pending.seq < oldestAnySeq {
+			oldestAnyID, oldestAnySeq = id, pending.seq
+		}
+		if pending.user.ID == c.user.ID {
 			owned++
+			if oldestOwnedID == "" || pending.seq < oldestOwnedSeq {
+				oldestOwnedID, oldestOwnedSeq = id, pending.seq
+			}
 		}
 	}
-	if len(s.ceremonies) >= 1024 || owned >= 8 {
-		return "", relay.ErrLimit
+	if owned >= 8 && oldestOwnedID != "" {
+		delete(s.ceremonies, oldestOwnedID)
+	} else if len(s.ceremonies) >= 1024 && oldestAnyID != "" {
+		delete(s.ceremonies, oldestAnyID)
 	}
+	s.seq++
+	c.seq = s.seq
 	id := rand.Text() + rand.Text()
 	s.ceremonies[id] = c
 	return id, nil
@@ -354,10 +378,17 @@ func (s *Service) Login(ctx context.Context, r *http.Request) (store.Login, erro
 	return login, nil
 }
 
+func (s *Service) trustedBrowserOrigin(origin string) bool {
+	return origin != "" && (origin == s.cfg.Origin || slices.Contains(s.cfg.TerminalOrigins, origin))
+}
+
 // Admit checks a fresh browser grant. SID resumes bypass this method.
 func (s *Service) Admit(ctx context.Context, r *http.Request, requested relay.Endpoint) (relay.Grant, error) {
 	if len(r.Header.Values("Authorization")) != 0 {
 		return s.admitTicket(ctx, r, requested)
+	}
+	if !s.trustedBrowserOrigin(r.Header.Get("Origin")) {
+		return relay.Grant{}, relay.ErrDenied
 	}
 	login, err := s.Login(ctx, r)
 	if err != nil {

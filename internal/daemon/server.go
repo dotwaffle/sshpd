@@ -78,7 +78,7 @@ func New(ctx context.Context, cfg Config, logger *slog.Logger) (*App, error) {
 	app := &App{cfg: cfg, logger: logger, store: db, stop: cancel, workerDone: make(chan struct{}), providers: providers, observer: observer}
 	app.registry, err = relay.NewRegistry(cfg.targets())
 	if err == nil {
-		app.auth, err = auth.New(auth.Config{Origin: cfg.PublicOrigin, RPID: cfg.RPID, AllowNoUV: cfg.AllowNoUV,
+		app.auth, err = auth.New(auth.Config{Origin: cfg.PublicOrigin, RPID: cfg.RPID, TerminalOrigins: slices.Clone(cfg.TerminalOrigins), AllowNoUV: cfg.AllowNoUV,
 			LoginTTL: time.Duration(cfg.LoginTTL), CeremonyTTL: time.Duration(cfg.CeremonyTTL), Logger: logger,
 			ApprovalTTL: time.Duration(cfg.ApprovalTTL), TicketTTL: time.Duration(cfg.TicketTTL), Resolver: app.registry}, db)
 	}

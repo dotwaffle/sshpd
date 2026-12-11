@@ -180,6 +180,7 @@ func TestPasskeyEnrollmentLoginAndBrowserAdmission(t *testing.T) {
 				t.Fatalf("login: %d %s", w.Code, w.Body.String())
 			}
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v4/connect?host=home", http.NoBody)
+			r.Header.Set("Origin", s.cfg.Origin)
 			response := w.Result()
 			defer response.Body.Close()
 			for _, cookie := range response.Cookies() {
@@ -345,5 +346,51 @@ func TestAddingPasskeyPreservesLoginAndRecoveryFencesLateAssertion(t *testing.T)
 	w = authRequest(t, s, "/auth/login/finish", first.assertion(t, o, s.cfg.Origin, s.cfg.RPID, 0x05, u.ID), o.Ceremony)
 	if w.Code != http.StatusUnauthorized || w.Header().Get("Set-Cookie") != "" {
 		t.Fatal("late assertion survived operator recovery")
+	}
+}
+
+func TestCeremonyFloodEvictsOldestWithoutLockout(t *testing.T) {
+	s, db := testAuth(t, false)
+	u, err := db.CreateUser(t.Context(), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := newFixtureKey(t, "flood-key")
+	fixtureEnrollment(t, s, db, u, k, 0x45)
+	var issued []options
+	for range 12 {
+		issued = append(issued, beginFixture(t, s, "alice", ""))
+	}
+	s.mu.Lock()
+	count := len(s.ceremonies)
+	s.mu.Unlock()
+	if count != 8 {
+		t.Fatalf("ceremonies=%d, want 8", count)
+	}
+	for i := range 4 {
+		if w := authRequest(t, s, "/auth/login/finish", k.assertion(t, issued[i], s.cfg.Origin, s.cfg.RPID, 0x05, u.ID), issued[i].Ceremony); w.Code != http.StatusUnauthorized {
+			t.Fatalf("evicted ceremony %d succeeded: %d", i, w.Code)
+		}
+	}
+	latest := issued[len(issued)-1]
+	if w := authRequest(t, s, "/auth/login/finish", k.assertion(t, latest, s.cfg.Origin, s.cfg.RPID, 0x05, u.ID), latest.Ceremony); w.Code != http.StatusOK {
+		t.Fatalf("latest ceremony failed after flood: %d", w.Code)
+	}
+}
+
+func TestBeginRejectsTrailingJSON(t *testing.T) {
+	s, db := testAuth(t, false)
+	u, err := db.CreateUser(t.Context(), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureEnrollment(t, s, db, u, newFixtureKey(t, "json-key"), 0x45)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/auth/login/begin", bytes.NewBufferString(`{"name":"alice"}{}`))
+	r.Header.Set("Origin", s.cfg.Origin)
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("trailing JSON accepted: %d", w.Code)
 	}
 }

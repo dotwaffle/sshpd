@@ -57,6 +57,7 @@ func TestBrowserLogoutAfterAdmissionExpiryClosesStreams(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+	r.Header.Set("Origin", h.app.cfg.PublicOrigin)
 	r.AddCookie(&http.Cookie{Name: "__Host-sshpd", Value: secret})
 	r.AddCookie(&http.Cookie{Name: "__Host-sshpd-profile", Value: rand.Text()})
 	expiredHeaders := r.Header

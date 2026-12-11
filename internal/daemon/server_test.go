@@ -91,6 +91,7 @@ func seedBrowser(t *testing.T, a *App, u store.User, keyID string) (http.Header,
 		t.Fatal(err)
 	}
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+	r.Header.Set("Origin", a.cfg.PublicOrigin)
 	r.AddCookie(&http.Cookie{Name: "__Host-sshpd", Value: secret})
 	r.AddCookie(&http.Cookie{Name: "__Host-sshpd-profile", Value: rand.Text()})
 	return r.Header, key

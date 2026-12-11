@@ -13,14 +13,17 @@ import (
 	"time"
 
 	"github.com/dotwaffle/sshpd/internal/nativeapi"
+	"github.com/dotwaffle/sshpd/internal/requestmeta"
 	"github.com/dotwaffle/sshpd/internal/store"
 	"github.com/dotwaffle/sshpd/relay"
 )
 
 type approval struct {
-	clientID, pollHash, secret string
-	expires                    time.Time
-	login                      store.Login
+	clientID, clientIP, pollHash, secret string
+	expires                              time.Time
+	login                                store.Login
+	seq                                  uint64
+	approving                            bool
 }
 
 type ticket struct {
@@ -110,17 +113,41 @@ func (s *Service) startApproval(w http.ResponseWriter, r *http.Request) error {
 	if err := s.Prune(r.Context(), time.Now()); err != nil {
 		return err
 	}
+	clientIP := requestmeta.FromRequest(r).IP
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.approvals) >= 1024 {
-		return relay.ErrLimit
+	ipUnapproved := 0
+	var oldestIPCode, oldestUnapprovedCode string
+	var oldestIPSeq, oldestUnapprovedSeq uint64
+	for existingCode, p := range s.approvals {
+		if p.secret != "" || p.approving {
+			continue
+		}
+		if oldestUnapprovedCode == "" || p.seq < oldestUnapprovedSeq {
+			oldestUnapprovedCode, oldestUnapprovedSeq = existingCode, p.seq
+		}
+		if clientIP != "" && p.clientIP == clientIP {
+			ipUnapproved++
+			if oldestIPCode == "" || p.seq < oldestIPSeq {
+				oldestIPCode, oldestIPSeq = existingCode, p.seq
+			}
+		}
+	}
+	if ipUnapproved >= 16 && oldestIPCode != "" {
+		delete(s.approvals, oldestIPCode)
+	} else if len(s.approvals) >= 1024 {
+		if oldestUnapprovedCode == "" {
+			return relay.ErrLimit
+		}
+		delete(s.approvals, oldestUnapprovedCode)
 	}
 	code := rand.Text()[:12]
 	if _, exists := s.approvals[code]; exists {
 		return relay.ErrLimit
 	}
+	s.seq++
 	expires := time.Now().Add(s.cfg.ApprovalTTL)
-	s.approvals[code] = approval{clientID: input.ClientID, pollHash: strings.ToLower(input.PollHash), expires: expires}
+	s.approvals[code] = approval{clientID: input.ClientID, clientIP: clientIP, pollHash: strings.ToLower(input.PollHash), expires: expires, seq: s.seq}
 	return nativeJSON(w, nativeapi.Approval{Code: code, URL: s.cfg.Origin + "/approve#" + code, ClientID: input.ClientID, Expires: expires})
 }
 
@@ -128,7 +155,7 @@ func (s *Service) approvalInfo(code string) (approval, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, ok := s.approvals[code]
-	if !ok || !time.Now().Before(p.expires) || p.secret != "" {
+	if !ok || !time.Now().Before(p.expires) || p.approving || p.secret != "" {
 		return approval{}, nativeapi.ErrDenied
 	}
 	return p, nil
@@ -165,18 +192,37 @@ func (s *Service) ApprovalInfo(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) completeApproval(ctx context.Context, code string, input store.LoginInput) (store.Login, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	p, ok := s.approvals[code]
-	if !ok || p.secret != "" || !time.Now().Before(p.expires) {
+	if !ok || p.approving || p.secret != "" || !time.Now().Before(p.expires) {
+		s.mu.Unlock()
 		return store.Login{}, nativeapi.ErrDenied
 	}
+	p.approving = true
+	s.approvals[code] = p
 	input.Kind, input.ClientID = "native", p.clientID
+	s.mu.Unlock()
+
 	login, err := s.store.CreateLogin(ctx, input)
+	s.mu.Lock()
 	if err != nil {
+		if current, exists := s.approvals[code]; exists && current.secret == "" {
+			current.approving = false
+			s.approvals[code] = current
+		}
+		s.mu.Unlock()
 		return store.Login{}, err
 	}
-	p.login, p.secret = login, input.Secret
-	s.approvals[code] = p
+	current, exists := s.approvals[code]
+	if !exists || !time.Now().Before(current.expires) {
+		delete(s.approvals, code)
+		s.mu.Unlock()
+		_ = s.store.Logout(context.WithoutCancel(ctx), login.ID)
+		return store.Login{}, nativeapi.ErrDenied
+	}
+	current.approving = false
+	current.login, current.secret = login, input.Secret
+	s.approvals[code] = current
+	s.mu.Unlock()
 	return login, nil
 }
 
@@ -189,17 +235,19 @@ func (s *Service) pollApproval(w http.ResponseWriter, r *http.Request) error {
 		return nativeapi.ErrDenied
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	p, ok := s.approvals[input.Code]
 	if !ok || !time.Now().Before(p.expires) || subtle.ConstantTimeCompare([]byte(nativeapi.Hash(input.Proof)), []byte(p.pollHash)) != 1 {
+		s.mu.Unlock()
 		return nativeapi.ErrDenied
 	}
 	if p.secret == "" {
+		s.mu.Unlock()
 		w.WriteHeader(http.StatusAccepted)
 		return nil
 	}
-	login, err := s.store.AdmissionByID(r.Context(), p.login.ID, time.Now())
 	delete(s.approvals, input.Code)
+	s.mu.Unlock()
+	login, err := s.store.AdmissionByID(r.Context(), p.login.ID, time.Now())
 	if err != nil || login.Kind != "native" || login.ClientID != p.clientID {
 		return nativeapi.ErrDenied
 	}
@@ -261,6 +309,9 @@ func minTime(a, b time.Time) time.Time {
 }
 
 func (s *Service) admitTicket(ctx context.Context, r *http.Request, requested relay.Endpoint) (relay.Grant, error) {
+	if r.Header.Get("Origin") != "" {
+		return relay.Grant{}, relay.ErrDenied
+	}
 	secret, err := bearer(r)
 	if err != nil || s.cfg.Resolver == nil {
 		return relay.Grant{}, relay.ErrDenied
