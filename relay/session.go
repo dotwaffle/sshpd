@@ -103,8 +103,9 @@ func (s *Server) run(ctx context.Context, p *session, a *attachment, hello proto
 	if err := writePacket(ctx, a.ws, hello, s.cfg.WriteTimeout); err != nil {
 		return
 	}
-	written := make(chan struct{})
-	go func() { defer close(written); s.sendOutput(ctx, p, a); a.stop() }()
+	var workers sync.WaitGroup
+	workers.Go(func() { s.sendOutput(ctx, p, a); a.stop() })
+	workers.Go(func() { s.keepalive(ctx, a) })
 	for {
 		typ, b, err := a.ws.Read(ctx)
 		if err != nil {
@@ -124,7 +125,26 @@ func (s *Server) run(ctx context.Context, p *session, a *attachment, hello proto
 	}
 	a.stop()
 	cancel()
-	<-written
+	workers.Wait()
+}
+
+func (s *Server) keepalive(ctx context.Context, a *attachment) {
+	ticker := time.NewTicker(s.cfg.PingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pingCtx, cancel := context.WithTimeout(ctx, s.cfg.WriteTimeout)
+			err := a.ws.Ping(pingCtx)
+			cancel()
+			if err != nil {
+				a.stop()
+				return
+			}
+		}
+	}
 }
 
 func (s *Server) detach(p *session, a *attachment) {
@@ -257,6 +277,7 @@ func (s *Server) readBackend(ctx context.Context, p *session) {
 				p.signalLocked()
 			}
 			s.mu.Unlock()
+			_ = p.backend.Close()
 			return
 		}
 		if err != nil {
@@ -281,17 +302,16 @@ func (s *Server) appendOutput(ctx context.Context, p *session, data []byte) bool
 		if s.pressureBlocked && capacity > p.out.Capacity() {
 			ok = false
 		}
-		var victims []*session
+		var victims []victim
 		if ok {
 			for s.allocated+capacity-p.out.Capacity() > s.cfg.Limits.ReplayBudget {
-				victim := s.victimLocked(s.cfg.Now())
-				if victim == nil {
+				selected := s.victimLocked(s.cfg.Now())
+				if selected == nil {
 					ok = false
 					break
 				}
-				s.removeLocked(victim, "replay_budget")
-				victims = append(victims, victim)
-				if victim == p {
+				victims = append(victims, s.removeLocked(selected, "replay_budget"))
+				if selected == p {
 					break
 				}
 			}
@@ -312,8 +332,8 @@ func (s *Server) appendOutput(ctx context.Context, p *session, data []byte) bool
 		}
 		wake := p.wake
 		s.mu.Unlock()
-		for _, victim := range victims {
-			closeSession(victim)
+		for _, v := range victims {
+			closeVictim(v)
 		}
 		if ok {
 			return true
@@ -326,40 +346,48 @@ func (s *Server) appendOutput(ctx context.Context, p *session, data []byte) bool
 	}
 }
 
+type victim struct {
+	session  *session
+	attached *attachment
+}
+
 func (s *Server) terminate(p *session, reason string) {
 	s.mu.Lock()
 	if s.sessions[p.sid] != p {
 		s.mu.Unlock()
 		return
 	}
-	s.removeLocked(p, reason)
+	v := s.removeLocked(p, reason)
 	s.mu.Unlock()
-	if reason == "backend_eof" && p.attached != nil {
-		a := p.attached
+	if reason == "backend_eof" && v.attached != nil {
+		a := v.attached
 		a.once.Do(func() {
 			// Finish the handshake before cancellation can close the transport.
 			_ = a.ws.Close(websocket.StatusNormalClosure, "backend EOF")
 			close(a.done)
 		})
 	}
-	closeSession(p)
+	closeVictim(v)
 }
 
-func (s *Server) removeLocked(p *session, reason string) {
+func (s *Server) removeLocked(p *session, reason string) victim {
 	delete(s.sessions, p.sid)
+	a := p.attached
+	p.attached = nil
 	s.allocated -= p.out.Capacity()
 	s.emit(s.eventLocked(p, "session.close", reason))
 	s.pressureCredit += p.out.Allocated()
 	_ = p.out.Acknowledge(p.out.End())
 	p.signalLocked()
+	return victim{session: p, attached: a}
 }
 
-func closeSession(p *session) {
-	if p.stop != nil {
-		p.stop()
+func closeVictim(v victim) {
+	if v.session.stop != nil {
+		v.session.stop()
 	}
-	if p.attached != nil {
-		p.attached.stop()
+	if v.attached != nil {
+		v.attached.stop()
 	}
-	_ = p.backend.Close()
+	_ = v.session.backend.Close()
 }

@@ -299,3 +299,36 @@ func TestACKCannotDiscardQueuedUnsentBytes(t *testing.T) {
 		})
 	}
 }
+
+func TestPingTimeoutTriggersReconnect(t *testing.T) {
+	var resumes atomic.Int32
+	cfg := nativeServer(t, scriptedPeer(t, func(ctx context.Context, ws *websocket.Conn, r *http.Request) error {
+		if r.URL.Path == "/v4/connect" {
+			if err := peerWrite(ctx, ws, protocol.Packet{Tag: protocol.ConnectSuccess, Bytes: []byte("ping-sid")}); err != nil {
+				return err
+			}
+			// Stall without calling ws.Read so client Ping receives no Pong.
+			<-ctx.Done()
+			return nil
+		}
+		resumes.Add(1)
+		if err := peerWrite(ctx, ws, protocol.Packet{Tag: protocol.ReconnectSuccess, Position: 0}); err != nil {
+			return err
+		}
+		if err := peerWrite(ctx, ws, protocol.Packet{Tag: protocol.Data, Bytes: []byte("resumed")}); err != nil {
+			return err
+		}
+		waitPeerClose(ctx, ws)
+		return nil
+	}))
+	cfg.PingInterval = 15 * time.Millisecond
+	cfg.WriteTimeout = 15 * time.Millisecond
+	c := openNative(t, cfg)
+	buf := make([]byte, len("resumed"))
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "resumed" {
+		t.Fatalf("resumed read %q: %v", buf, err)
+	}
+	if resumes.Load() != 1 {
+		t.Fatalf("resumes=%d, want 1", resumes.Load())
+	}
+}

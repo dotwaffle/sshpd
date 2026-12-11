@@ -56,15 +56,14 @@ func (s *Server) sweep(now time.Time, used uint64) {
 			}
 		}
 	}
-	var victims []*session
+	var victims []victim
 	if used < s.lastMemoryUsed {
 		s.pressureCredit -= min(s.pressureCredit, s.lastMemoryUsed-used)
 	}
 	s.lastMemoryUsed = used
 	for _, p := range s.sessions {
 		if p.attached == nil && !p.detached.IsZero() && now.Sub(p.detached) >= s.cfg.Limits.Retention {
-			s.removeLocked(p, "retention_expired")
-			victims = append(victims, p)
+			victims = append(victims, s.removeLocked(p, "retention_expired"))
 		}
 	}
 	limit := s.cfg.MemoryLimit
@@ -77,8 +76,7 @@ func (s *Server) sweep(now time.Time, used uint64) {
 				break
 			}
 			released := p.out.Allocated()
-			s.removeLocked(p, "memory_pressure")
-			victims = append(victims, p)
+			victims = append(victims, s.removeLocked(p, "memory_pressure"))
 			used -= min(used, released)
 		}
 		if len(victims) > 0 {
@@ -91,7 +89,7 @@ func (s *Server) sweep(now time.Time, used uint64) {
 		p.signalLocked()
 	}
 	s.mu.Unlock()
-	for _, p := range victims {
-		closeSession(p)
+	for _, v := range victims {
+		closeVictim(v)
 	}
 }

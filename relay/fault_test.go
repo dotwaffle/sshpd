@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -498,4 +499,104 @@ func TestPipelinedACKShrinksReplayCapacity(t *testing.T) {
 	// ACK all but 512 bytes; buffer must shrink without hitting zero.
 	sendCommand(t, ws, protocol.Packet{Tag: protocol.ACK, Position: total - 512})
 	await(t, func() bool { return h.s.Stats().ReplayCapacity > 0 && h.s.Stats().ReplayCapacity <= 4096 })
+}
+
+type closeTrackingConn struct {
+	net.Conn
+	closed *atomic.Bool
+}
+
+func (c *closeTrackingConn) Close() error {
+	c.closed.Store(true)
+	return c.Conn.Close()
+}
+
+func TestOriginPolicyRejectsPlaintextAndUnlistedHost(t *testing.T) {
+	t.Run("configured_origins", func(t *testing.T) {
+		h := newHarness(t, func(c *Config) { c.Origins = []string{"https://relay.example"} })
+		wsURL := strings.Replace(h.http.URL, "http:", "ws:", 1) + "/v4/connect?host=home"
+		host := strings.TrimPrefix(h.http.URL, "http://")
+		for _, origin := range []string{"http://" + host, "https://" + host, "http://relay.example"} {
+			ws, resp, err := websocket.Dial(t.Context(), wsURL, &websocket.DialOptions{Subprotocols: []string{"ssh"}, HTTPHeader: http.Header{"Origin": []string{origin}}})
+			if ws != nil {
+				ws.CloseNow()
+			}
+			if resp != nil && resp.Body != nil {
+				resp.Body.Close()
+			}
+			if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("origin %q was not rejected: resp=%v err=%v", origin, resp, err)
+			}
+		}
+		ws, _, _ := h.connect(t, http.Header{"Origin": []string{"https://relay.example"}})
+		ws.CloseNow()
+	})
+	t.Run("unconfigured_origins_reject_http", func(t *testing.T) {
+		h := newHarness(t, nil)
+		wsURL := strings.Replace(h.http.URL, "http:", "ws:", 1) + "/v4/connect?host=home"
+		host := strings.TrimPrefix(h.http.URL, "http://")
+		ws, resp, err := websocket.Dial(t.Context(), wsURL, &websocket.DialOptions{Subprotocols: []string{"ssh"}, HTTPHeader: http.Header{"Origin": []string{"http://" + host}}})
+		if ws != nil {
+			ws.CloseNow()
+		}
+		if resp != nil && resp.Body != nil {
+			resp.Body.Close()
+		}
+		if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("plaintext origin accepted: resp=%v err=%v", resp, err)
+		}
+	})
+}
+
+func TestPingTimeoutDetachesUnresponsiveClient(t *testing.T) {
+	h := newHarness(t, func(c *Config) {
+		c.PingInterval = 15 * time.Millisecond
+		c.WriteTimeout = 15 * time.Millisecond
+	})
+	// Connect and read ConnectSuccess, then stop calling ws.Read so no Pong is returned.
+	_, sid, _ := h.connect(t, nil)
+	event := h.waitEvent(t, "session.detach")
+	if event.Reason != "transport_closed" || h.s.Stats().Attached != 0 || h.s.Stats().Detached != 1 {
+		t.Fatalf("unresponsive client was not detached: event=%+v stats=%+v", event, h.s.Stats())
+	}
+	resumed, hello := h.resume(t, sid, 0)
+	if hello.Tag != protocol.ReconnectSuccess || h.dials.Load() != 1 {
+		t.Fatalf("session did not resume after ping detach: hello=%+v dials=%d", hello, h.dials.Load())
+	}
+	resumed.CloseNow()
+}
+
+func TestDetachedBackendEOFClosesBackendImmediately(t *testing.T) {
+	var backendClosed atomic.Bool
+	var h *harness
+	h = newHarness(t, func(c *Config) {
+		c.Dialer = dialFunc(func(ctx context.Context, _, _ string) (net.Conn, error) {
+			server, peer := net.Pipe()
+			tracked := &closeTrackingConn{Conn: server, closed: &backendClosed}
+			select {
+			case h.peers <- peer:
+				return tracked, nil
+			case <-ctx.Done():
+				server.Close()
+				peer.Close()
+				return nil, ctx.Err()
+			}
+		})
+	})
+	ws, sid, peer := h.connect(t, nil)
+	ws.CloseNow()
+	h.waitEvent(t, "session.detach")
+	if err := peer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	await(t, backendClosed.Load)
+	resumed, hello := h.resume(t, sid, 0)
+	if hello.Tag != protocol.ReconnectSuccess {
+		t.Fatalf("unexpected resume hello: %+v", hello)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, _, err := resumed.Read(ctx); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+		t.Fatalf("resumed EOF session must close normally: %v", err)
+	}
 }

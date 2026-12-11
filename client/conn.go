@@ -36,14 +36,14 @@ var (
 // initial admission, so consumed tickets are never reused during resume.
 // AllowInsecure permits plain WebSockets for explicit local test deployments.
 type Config struct {
-	URL                                                                  string
-	Destination                                                          relay.Endpoint
-	Header                                                               http.Header
-	HTTPClient                                                           *http.Client
-	Logger                                                               *slog.Logger
-	AllowInsecure                                                        bool
-	ReplayBytes                                                          int
-	ResumeWindow, MinBackoff, MaxBackoff, HandshakeTimeout, WriteTimeout time.Duration
+	URL                                                                                string
+	Destination                                                                        relay.Endpoint
+	Header                                                                             http.Header
+	HTTPClient                                                                         *http.Client
+	Logger                                                                             *slog.Logger
+	AllowInsecure                                                                      bool
+	ReplayBytes                                                                        int
+	ResumeWindow, MinBackoff, MaxBackoff, HandshakeTimeout, WriteTimeout, PingInterval time.Duration
 }
 
 // Conn is a byte stream with bounded replay in both directions. One reader and
@@ -134,7 +134,10 @@ func prepare(cfg *Config) (*url.URL, error) {
 	if cfg.WriteTimeout == 0 {
 		cfg.WriteTimeout = 10 * time.Second
 	}
-	if cfg.ReplayBytes < 1 || cfg.ResumeWindow < 0 || cfg.MinBackoff < 0 || cfg.MaxBackoff < cfg.MinBackoff || cfg.HandshakeTimeout < 0 || cfg.WriteTimeout < 0 {
+	if cfg.PingInterval == 0 {
+		cfg.PingInterval = 30 * time.Second
+	}
+	if cfg.ReplayBytes < 1 || cfg.ResumeWindow < 0 || cfg.MinBackoff < 0 || cfg.MaxBackoff < cfg.MinBackoff || cfg.HandshakeTimeout < 0 || cfg.WriteTimeout < 0 || cfg.PingInterval < 0 {
 		return nil, errors.New("invalid native relay limits")
 	}
 	return u, nil
@@ -372,13 +375,33 @@ func (c *Conn) retry(ctx context.Context) (*websocket.Conn, error) {
 func (c *Conn) exchange(ctx context.Context, ws *websocket.Conn) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	done := make(chan struct{})
-	go func() { defer close(done); c.send(ctx, ws); _ = ws.CloseNow() }()
+	var workers sync.WaitGroup
+	workers.Go(func() { c.send(ctx, ws); _ = ws.CloseNow() })
+	workers.Go(func() { c.keepalive(ctx, ws) })
 	err := c.receive(ctx, ws)
 	cancel()
 	_ = ws.CloseNow()
-	<-done
+	workers.Wait()
 	return err
+}
+
+func (c *Conn) keepalive(ctx context.Context, ws *websocket.Conn) {
+	ticker := time.NewTicker(c.cfg.PingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pingCtx, cancel := context.WithTimeout(ctx, c.cfg.WriteTimeout)
+			err := ws.Ping(pingCtx)
+			cancel()
+			if err != nil {
+				_ = ws.CloseNow()
+				return
+			}
+		}
+	}
 }
 
 func (c *Conn) send(ctx context.Context, ws *websocket.Conn) {

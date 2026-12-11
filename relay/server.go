@@ -117,6 +117,9 @@ func defaults(c *Config) error {
 	if c.BackendWriteTimeout == 0 {
 		c.BackendWriteTimeout = 30 * time.Second
 	}
+	if c.PingInterval == 0 {
+		c.PingInterval = 30 * time.Second
+	}
 	if c.AuditTimeout == 0 {
 		c.AuditTimeout = 5 * time.Second
 	}
@@ -157,7 +160,7 @@ func defaults(c *Config) error {
 	if l.PressureLow == 0 {
 		l.PressureLow = .7
 	}
-	if l.Sessions < 1 || l.SessionsPerUser < 1 || l.ReplayBytes < 1 || l.ReplayBudget < 1 || l.Retention < 0 || l.EvictionAge < 0 || math.IsNaN(l.PressureLow) || math.IsNaN(l.PressureHigh) || l.PressureLow <= 0 || l.PressureLow >= l.PressureHigh || l.PressureHigh >= 1 || c.MaxDialing < 1 || c.AuditQueue < 1 || c.DialTimeout < 0 || c.WriteTimeout < 0 || c.BackendWriteTimeout < 0 || c.AuditTimeout < 0 {
+	if l.Sessions < 1 || l.SessionsPerUser < 1 || l.ReplayBytes < 1 || l.ReplayBudget < 1 || l.Retention < 0 || l.EvictionAge < 0 || math.IsNaN(l.PressureLow) || math.IsNaN(l.PressureHigh) || l.PressureLow <= 0 || l.PressureLow >= l.PressureHigh || l.PressureHigh >= 1 || c.MaxDialing < 1 || c.AuditQueue < 1 || c.DialTimeout < 0 || c.WriteTimeout < 0 || c.BackendWriteTimeout < 0 || c.PingInterval < 0 || c.AuditTimeout < 0 {
 		return errors.New("invalid relay limits")
 	}
 	c.Origins = append([]string(nil), c.Origins...)
@@ -196,11 +199,11 @@ func (s *Server) validOrigin(r *http.Request) bool {
 	if origin == "" {
 		return true
 	}
-	if slices.Contains(s.cfg.Origins, origin) {
-		return true
+	if len(s.cfg.Origins) > 0 {
+		return slices.Contains(s.cfg.Origins, origin)
 	}
 	u, err := url.Parse(origin)
-	return err == nil && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == "" && u.Host == r.Host && (u.Scheme == "http" || u.Scheme == "https")
+	return err == nil && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == "" && u.Host == r.Host && u.Scheme == "https"
 }
 
 func hasSubprotocol(r *http.Request, wanted string) bool {
@@ -452,14 +455,15 @@ func (s *Server) commit(ctx context.Context, res *reservation, p *session) error
 		return ErrLimit
 	}
 	delete(s.pending, res)
+	removed := make([]victim, 0, len(victims))
 	for _, old := range victims {
-		s.removeLocked(old, "replaced")
+		removed = append(removed, s.removeLocked(old, "replaced"))
 	}
 	p.detached = s.cfg.Now()
 	s.sessions[p.sid] = p
 	s.mu.Unlock()
-	for _, old := range victims {
-		closeSession(old)
+	for _, v := range removed {
+		closeVictim(v)
 	}
 	return nil
 }
@@ -490,11 +494,10 @@ func (s *Server) revoke(id string, user bool) {
 		}
 		return g.LoginID == id
 	}
-	var victims []*session
+	var victims []victim
 	for _, p := range s.sessions {
 		if match(p.grant) {
-			s.removeLocked(p, reason)
-			victims = append(victims, p)
+			victims = append(victims, s.removeLocked(p, reason))
 		}
 	}
 	for res := range s.pending {
@@ -504,8 +507,8 @@ func (s *Server) revoke(id string, user bool) {
 		}
 	}
 	s.mu.Unlock()
-	for _, p := range victims {
-		closeSession(p)
+	for _, v := range victims {
+		closeVictim(v)
 	}
 }
 
@@ -567,17 +570,16 @@ func (s *Server) Close() error {
 		close(s.closed)
 	}
 	defer func() { _ = s.statsRegistration.Unregister() }()
-	var list []*session
+	var list []victim
 	for _, p := range s.sessions {
-		s.removeLocked(p, "server_closed")
-		list = append(list, p)
+		list = append(list, s.removeLocked(p, "server_closed"))
 	}
 	for res := range s.pending {
 		res.cancel()
 	}
 	s.mu.Unlock()
-	for _, p := range list {
-		closeSession(p)
+	for _, v := range list {
+		closeVictim(v)
 	}
 	s.stop()
 	<-s.auditDone

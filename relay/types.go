@@ -84,6 +84,7 @@ type Config struct {
 	Origins                                        []string
 	Now                                            func() time.Time
 	DialTimeout, WriteTimeout, BackendWriteTimeout time.Duration
+	PingInterval                                   time.Duration
 	AuditTimeout                                   time.Duration
 	AuditQueue                                     int
 	StrictAudit                                    bool
