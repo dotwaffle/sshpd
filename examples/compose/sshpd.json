@@ -1,0 +1,14 @@
+{
+  "listen": "0.0.0.0:8080",
+  "state_dir": "/var/lib/sshpd",
+  "public_origin": "https://ssh.example.com",
+  "rp_id": "ssh.example.com",
+  "terminal_origins": ["chrome-untrusted://terminal"],
+  "destinations": [
+    {
+      "id": "host-ssh",
+      "aliases": [{"host": "ssh.example.com", "port": 22}],
+      "backend": {"host": "host.docker.internal", "port": 22}
+    }
+  ]
+}
