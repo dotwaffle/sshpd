@@ -58,10 +58,9 @@ It does not provide an older schema for an older binary.
 7. Check the private admin socket for the expected users and key identifiers.
 8. Complete passkey, native login, reconnect, logout, and revocation acceptance tests.
 
-The native login migration adds `kind` and `client_id` columns to existing logins.
-Existing grants receive `kind=terminal` and an empty client ID.
-Startup removes expired grants and retains unexpired grants.
-No migration changes passkey data or counters.
+Startup applies pending embedded migrations before opening listeners.
+It removes expired login grants and retains unexpired grants.
+Existing passkey records and signature counters remain unchanged.
 
 Keep the HTTP listener accessible only to the configured proxy network.
 The state directory requires mode 0700.

@@ -72,7 +72,7 @@ jobs:
           if [[ "$RELEASE_TAG" == v0.* || "$RELEASE_TAG" == *-* ]]; then
             prerelease=true
           fi
-          printf 'Each archive contains sshpd, sshpc, a sample configuration, and build information.\n\nFreeBSD binaries are experimental and require runtime acceptance.\n\nContainer image:\n' > "$release_dir/notes.txt"
+          printf 'Each archive contains sshpd, sshpc, a sample configuration, and build information.\n\nContainer image:\n' > "$release_dir/notes.txt"
           cat "$release_dir/container.txt" >> "$release_dir/notes.txt"
           release_state=$(bash scripts/release-state.sh)
           if [[ "$release_state" == missing ]]; then
