@@ -285,6 +285,8 @@ func (a *App) discovery(w http.ResponseWriter, r *http.Request) {
 		path := "/login"
 		if method == "close" {
 			path += "?close=1"
+		} else if a.auth.HasExpiredBrowserLogin(r.Context(), r) {
+			path += "?expired=1"
 		}
 		http.Redirect(w, r, path, http.StatusFound)
 		return

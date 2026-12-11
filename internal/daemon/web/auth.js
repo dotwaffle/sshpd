@@ -16,12 +16,16 @@ let approvalExpires = 0;
 let approvalTimer;
 let approvalComplete = false;
 
-function showSession(signedIn) {
+function showSession(signedIn, revocable = signedIn) {
   sessionStatus.hidden = false;
   sessionStatus.dataset.state = signedIn ? 'signed-in' : 'signed-out';
-  sessionStatus.textContent = signedIn ? 'This browser is signed in.' : 'This browser is not signed in.';
+  sessionStatus.textContent = signedIn
+    ? 'This browser is signed in.'
+    : revocable
+      ? 'This browser sign-in expired. Existing connections remain open until you sign out.'
+      : 'This browser is not signed in.';
   form.hidden = signedIn;
-  logout.hidden = !signedIn;
+  logout.hidden = !revocable;
   document.getElementById('title').textContent = signedIn ? 'Ready to connect' : 'Sign in to sshpd';
   document.getElementById('description').textContent = signedIn
     ? 'Return to your Terminal connection. Signing out here closes connections from this browser login.'
@@ -34,8 +38,9 @@ async function checkSession() {
   try {
     const response = await fetch('/cookie?version=2&method=direct', {credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(10000)});
     if (!response.ok) throw new Error('Session check failed');
-    if (response.redirected && new URL(response.url).pathname === '/login') {
-      showSession(false);
+    const target = new URL(response.url);
+    if (response.redirected && target.pathname === '/login') {
+      showSession(false, target.searchParams.get('expired') === '1');
     } else if (!response.redirected && response.headers.get('Content-Type')?.startsWith('application/json')) {
       showSession(true);
     } else {

@@ -57,6 +57,12 @@ JOIN users ON users.id = logins.user_id
 JOIN credentials ON credentials.id = logins.credential_id
 WHERE secret_hash = ? AND kind = 'native' AND disabled = 0;
 
+-- name: BrowserLogoutIdentity :one
+SELECT logins.id FROM logins
+JOIN users ON users.id = logins.user_id
+JOIN credentials ON credentials.id = logins.credential_id
+WHERE secret_hash = ? AND kind = 'terminal' AND disabled = 0;
+
 -- name: DeleteLogin :one
 DELETE FROM logins WHERE id = ? RETURNING user_id;
 

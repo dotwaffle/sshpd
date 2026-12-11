@@ -109,3 +109,35 @@ func TestNativeStartupPrunesOnlyExpiredLogoutRecords(t *testing.T) {
 		t.Fatal("startup revoked current grant", err)
 	}
 }
+
+func TestBrowserLogoutIdentityAllowsExpiredTerminalOnly(t *testing.T) {
+	s := testStore(t)
+	u, err := s.CreateUser(t.Context(), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u = addFixtureKey(t, s, u, "invite", "key")
+	browser, err := s.CreateLogin(t.Context(), LoginInput{User: u, Credential: u.Credentials[0], Secret: "expired-browser", Kind: "terminal", Expires: time.Now().Add(-time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err = s.UserByName(t.Context(), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.CreateLogin(t.Context(), LoginInput{User: u, Credential: u.Credentials[0], Secret: "expired-native", Kind: "native", ClientID: "client", Expires: time.Now().Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if id, lookupErr := s.BrowserLogoutIdentity(t.Context(), "expired-browser"); lookupErr != nil || id != browser.ID {
+		t.Fatalf("expired browser logout identity: id=%q err=%v", id, lookupErr)
+	}
+	if _, err = s.BrowserLogoutIdentity(t.Context(), "expired-native"); !errors.Is(err, ErrDenied) {
+		t.Fatalf("native login accepted for browser logout: %v", err)
+	}
+	if err = s.ChangeUser(t.Context(), u.ID, "disable"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.BrowserLogoutIdentity(t.Context(), "expired-browser"); !errors.Is(err, ErrDenied) {
+		t.Fatalf("disabled user retained browser logout identity: %v", err)
+	}
+}

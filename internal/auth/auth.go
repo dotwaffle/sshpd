@@ -17,6 +17,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/dotwaffle/sshpd/internal/nativeapi"
 	"github.com/dotwaffle/sshpd/internal/store"
 	"github.com/dotwaffle/sshpd/relay"
 )
@@ -401,18 +402,34 @@ func (s *Service) Prune(ctx context.Context, now time.Time) error {
 	return result
 }
 
+// HasExpiredBrowserLogin reports whether r carries a revocable browser login cookie.
+func (s *Service) HasExpiredBrowserLogin(ctx context.Context, r *http.Request) bool {
+	cookie, err := r.Cookie(loginCookie)
+	if err != nil || !nativeapi.ValidID(cookie.Value, 52) {
+		return false
+	}
+	_, err = s.store.BrowserLogoutIdentity(ctx, cookie.Value)
+	return err == nil
+}
+
 // Logout invalidates only the current login and clears its browser cookie.
+// Logout succeeds even after admission expiry so existing streams can be closed.
 func (s *Service) Logout(w http.ResponseWriter, r *http.Request) (string, error) {
 	if r.Method != http.MethodPost || r.Header.Get("Origin") != s.cfg.Origin {
 		return "", relay.ErrDenied
 	}
-	login, err := s.Login(r.Context(), r)
-	if err != nil {
-		return "", err
+	cookie, err := r.Cookie(loginCookie)
+	if err != nil || !nativeapi.ValidID(cookie.Value, 52) {
+		return "", relay.ErrDenied
 	}
-	if err := s.store.Logout(r.Context(), login.ID); err != nil {
+	id, err := s.store.BrowserLogoutIdentity(r.Context(), cookie.Value)
+	if err != nil {
+		s.setCookie(w, loginCookie, "", time.Unix(1, 0))
+		return "", relay.ErrDenied
+	}
+	if err := s.store.Logout(r.Context(), id); err != nil {
 		return "", err
 	}
 	s.setCookie(w, loginCookie, "", time.Unix(1, 0))
-	return login.ID, nil
+	return id, nil
 }

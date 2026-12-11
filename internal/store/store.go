@@ -431,6 +431,14 @@ func (s *Store) NativeLogoutIdentity(ctx context.Context, secret string) (string
 	return id, denied(err)
 }
 
+// BrowserLogoutIdentity authenticates browser logout even after admission expiry.
+// This lookup cannot admit a new connection.
+func (s *Store) BrowserLogoutIdentity(ctx context.Context, secret string) (string, error) {
+	hash := sha256.Sum256([]byte(secret))
+	id, err := s.q.BrowserLogoutIdentity(ctx, hash[:])
+	return id, denied(err)
+}
+
 // Prune removes expired invitations. Login hashes and IDs remain for key
 // revocation after admission expiry. Admission still enforces expiry.
 func (s *Store) Prune(ctx context.Context, now time.Time) error {

@@ -9,6 +9,20 @@ import (
 	"context"
 )
 
+const browserLogoutIdentity = `-- name: BrowserLogoutIdentity :one
+SELECT logins.id FROM logins
+JOIN users ON users.id = logins.user_id
+JOIN credentials ON credentials.id = logins.credential_id
+WHERE secret_hash = ? AND kind = 'terminal' AND disabled = 0
+`
+
+func (q *Queries) BrowserLogoutIdentity(ctx context.Context, secretHash []byte) (string, error) {
+	row := q.db.QueryRowContext(ctx, browserLogoutIdentity, secretHash)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const clearInvitations = `-- name: ClearInvitations :exec
 DELETE FROM invitations
 `
