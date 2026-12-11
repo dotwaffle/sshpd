@@ -30,7 +30,7 @@ chmod 700 "$backup_dir"
 sqlite3 "$state_dir/admission.db" 'SELECT max(version_id) FROM goose_db_version WHERE is_applied=1;'
 test ! -e "$backup_dir/before-upgrade.db"
 sqlite3 "$state_dir/admission.db" "VACUUM INTO '$backup_dir/before-upgrade.db';"
-sqlite3 "$backup_dir/before-upgrade.db" 'PRAGMA synchronous=FULL; BEGIN IMMEDIATE; DELETE FROM logins; DELETE FROM invitations; COMMIT;'
+sqlite3 "$backup_dir/before-upgrade.db" 'PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; BEGIN IMMEDIATE; DELETE FROM logins; DELETE FROM invitations; COMMIT;'
 chmod 600 "$backup_dir/before-upgrade.db"
 sqlite3 "$backup_dir/before-upgrade.db" 'PRAGMA integrity_check; SELECT count(*) FROM logins; SELECT count(*) FROM invitations; SELECT max(version_id) FROM goose_db_version WHERE is_applied=1;'
 ```

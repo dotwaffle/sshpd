@@ -462,7 +462,11 @@ func (s *Store) Backup(ctx context.Context, path string) error {
 		return err
 	}
 	partial := temp.Name()
-	defer func() { _ = os.Remove(partial) }()
+	defer func() {
+		for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
+			_ = os.Remove(partial + suffix)
+		}
+	}()
 	if closeErr := temp.Close(); closeErr != nil {
 		return closeErr
 	}
@@ -485,15 +489,45 @@ func (s *Store) Backup(ctx context.Context, path string) error {
 }
 
 func sanitizeSnapshot(ctx context.Context, path string) error {
-	snapshot, err := Open(ctx, path)
-	if err != nil {
+	if err := privateFile(path); err != nil {
 		return err
 	}
-	err = snapshot.transact(ctx, func(q *queries.Queries) error {
+	u := url.URL{Scheme: "file", Path: path}
+	params := url.Values{"_txlock": {"immediate"}, "_pragma": {
+		"journal_mode(DELETE)", "busy_timeout(5000)", "foreign_keys(ON)", "synchronous(FULL)", "secure_delete(ON)",
+	}}
+	u.RawQuery = params.Encode()
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return fmt.Errorf("open backup snapshot: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	err = func() error {
+		for _, setting := range []struct{ name, want string }{
+			{"synchronous", "2"}, {"secure_delete", "1"},
+		} {
+			var got string
+			if scanErr := db.QueryRowContext(ctx, "PRAGMA "+setting.name).Scan(&got); scanErr != nil {
+				return scanErr
+			}
+			if got != setting.want {
+				return fmt.Errorf("backup pragma %s did not take effect", setting.name)
+			}
+		}
+		tx, txErr := db.BeginTx(ctx, nil)
+		if txErr != nil {
+			return txErr
+		}
+		defer func() { _ = tx.Rollback() }()
+		q := queries.New(tx)
 		if clearErr := q.ClearLogins(ctx); clearErr != nil {
 			return clearErr
 		}
-		return q.ClearInvitations(ctx)
-	})
-	return errors.Join(err, snapshot.Close())
+		if clearErr := q.ClearInvitations(ctx); clearErr != nil {
+			return clearErr
+		}
+		return tx.Commit()
+	}()
+	return errors.Join(err, db.Close())
 }

@@ -1,10 +1,12 @@
 package store
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -230,13 +232,34 @@ func TestBackupPreservesAccountsWithoutRestoringGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	u = addFixtureKey(t, s, u, "invite", "key")
-	fixtureLogin(t, s, u, u.Credentials[0], "login")
+	if _, err = s.CreateLogin(t.Context(), LoginInput{User: u, Credential: u.Credentials[0], Secret: "login", Kind: "native", ClientID: "DISTINCTIVEBACKUPCLIENTID2", Expires: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
 	if err = s.Invite(t.Context(), u.ID, "pending", time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "snapshot.db")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "snapshot.db")
 	if err = s.Backup(t.Context(), path); err != nil {
 		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginHash := sha256.Sum256([]byte("login"))
+	inviteHash := sha256.Sum256([]byte("pending"))
+	if bytes.Contains(raw, []byte("DISTINCTIVEBACKUPCLIENTID2")) || bytes.Contains(raw, loginHash[:]) || bytes.Contains(raw, inviteHash[:]) {
+		t.Fatal("sanitized backup retained deleted grant or invitation bytes on disk")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ".partial") || strings.HasSuffix(entry.Name(), "-wal") || strings.HasSuffix(entry.Name(), "-shm") {
+			t.Fatalf("backup left temporary or WAL file: %s", entry.Name())
+		}
 	}
 	snapshot, err := Open(t.Context(), path)
 	if err != nil {
